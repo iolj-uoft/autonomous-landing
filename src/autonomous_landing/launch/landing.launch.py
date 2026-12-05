@@ -13,7 +13,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, ExecuteProcess
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -40,6 +40,14 @@ def generate_launch_description():
         DeclareLaunchArgument('apriltag_config',
                               default_value=os.path.join(pkg_share, 'config', 'apriltag.yaml'),
                               description='apriltag_ros parameter file'),
+        DeclareLaunchArgument('landing_config',
+                              default_value=os.path.join(pkg_share, 'config', 'landing.yaml'),
+                              description='velocity_setpoint_control parameter file'),
+        DeclareLaunchArgument('precision_land', default_value='',
+                              description='Override mission.precision_land from landing_config (true/false)'),
+        DeclareLaunchArgument('camera_delay_us', default_value='',
+                              description='Override camera_delay_us from landing_config [us] '
+                                          '(measure with scripts/check_time_sync.py)'),
         DeclareLaunchArgument('use_sim_time', default_value='false',
                               description='Use /clock from Isaac Sim (only if it is published)'),
     ]
@@ -50,9 +58,10 @@ def generate_launch_description():
         condition=IfCondition(LaunchConfiguration('start_agent')),
     )
 
-    # The sim stamps image and camera_info differently, so apriltag_ros (exact-time sync)
-    # never gets a matching pair. Re-stamp camera_info with each image's header.
-    synced_info_topic = '/apriltag/camera_info_synced'
+    # Re-stamp each image with its ROS arrival time (Isaac stamps with sim time, PX4 data arrives
+    # in ROS time) and give camera_info the same header so apriltag_ros (exact-time sync) pairs them.
+    synced_image_topic = '/apriltag/image_restamped'
+    synced_info_topic = '/apriltag/camera_info'  # image_transport derives this from the image topic's namespace
     camera_info_sync = Node(
         package='autonomous_landing',
         executable='camera_info_sync',
@@ -63,6 +72,7 @@ def generate_launch_description():
             ('image', LaunchConfiguration('image_topic')),
             ('camera_info_in', LaunchConfiguration('camera_info_topic')),
             ('camera_info_out', synced_info_topic),
+            ('image_out', synced_image_topic),
         ],
         condition=IfCondition(LaunchConfiguration('start_detector')),
     )
@@ -74,19 +84,30 @@ def generate_launch_description():
         output='screen',
         parameters=[LaunchConfiguration('apriltag_config'), {'use_sim_time': use_sim_time}],
         remappings=[
-            ('image_rect', LaunchConfiguration('image_topic')),
+            ('image_rect', synced_image_topic),
             ('camera_info', synced_info_topic),
         ],
         condition=IfCondition(LaunchConfiguration('start_detector')),
     )
 
-    control = Node(
-        package='autonomous_landing',
-        executable='velocity_setpoint_control',
-        name='velocity_setpoint_control',
-        output='screen',
-        parameters=[{'use_sim_time': use_sim_time}],
-        condition=IfCondition(LaunchConfiguration('start_control')),
-    )
+    def make_control(context):
+        # Launch-argument overrides only when given, so landing_config stays the default source
+        overrides = {'use_sim_time': use_sim_time}
+        delay = LaunchConfiguration('camera_delay_us').perform(context)
+        if delay:
+            overrides['camera_delay_us'] = int(delay)
+        precision_land = LaunchConfiguration('precision_land').perform(context)
+        if precision_land:
+            overrides['mission.precision_land'] = precision_land.lower() in ('true', '1', 'yes')
+        return [Node(
+            package='autonomous_landing',
+            executable='velocity_setpoint_control',
+            name='velocity_setpoint_control',
+            output='screen',
+            parameters=[LaunchConfiguration('landing_config'), overrides],
+            condition=IfCondition(LaunchConfiguration('start_control')),
+        )]
+
+    control = OpaqueFunction(function=make_control)
 
     return LaunchDescription(args + [xrce_agent, camera_info_sync, apriltag, control])

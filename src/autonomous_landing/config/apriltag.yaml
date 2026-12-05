@@ -2,7 +2,7 @@
   ros__parameters:
     image_transport: raw
     family: 36h11
-    size: 0.8                 # black-square edge in metres (NOT including the white border)
+    size: 0.4                 # black-square edge in metres (NOT including the white border); sim pad is 0.5 m total, black = 80%
     max_hamming: 0
     qos_profile: sensor_data  # best-effort: works with both reliable and best-effort camera publishers
 
@@ -19,4 +19,4 @@
     tag:
       ids: [0]
       frames: [landing_pad]
-      sizes: [0.8]
+      sizes: [0.4]
