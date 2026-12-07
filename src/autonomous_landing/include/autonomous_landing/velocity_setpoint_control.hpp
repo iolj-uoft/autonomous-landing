@@ -11,6 +11,7 @@
 
 #include "autonomous_landing/mission_phase.hpp"
 #include "autonomous_landing/pad_landing_controller.hpp"
+#include "autonomous_landing/patrol.hpp"
 #include "autonomous_landing/pad_tracker.hpp"
 #include "autonomous_landing/px4_interface.hpp"
 #include "autonomous_landing/velocity_pid.hpp"
@@ -25,7 +26,7 @@ struct MissionConfig
 	int hold_ticks{10};                      ///< ticks inside the radius before advancing (~1 s)
 	int prestream_ticks{10};                 ///< setpoints sent before switching to Offboard
 	bool precision_land{true};               ///< false: plain NAV_LAND after the waypoints
-	float search_timeout_s{15.f};            ///< no pad in PadSearch -> NAV_LAND in place
+	float search_timeout_s{120.f};           ///< no pad while patrolling this long -> NAV_LAND in place
 	float max_coast_s{1.0f};                 ///< fly on the filter prediction this long without detections
 	float lost_climb_s{2.f};                 ///< pad lost this long -> climb to reacquire
 	float lost_abort_s{15.f};                ///< pad lost this long -> NAV_LAND in place
@@ -37,7 +38,8 @@ struct MissionConfig
  * @brief Offboard mission node: waypoints, then precision landing on the AprilTag pad.
  *
  * Waits for a valid local position, streams setpoints, switches to Offboard and arms, flies
- * the waypoint list with a PID velocity controller, then searches for the pad, centres over
+ * the waypoint list with a PID velocity controller, then patrols a circle around the last
+ * waypoint until it sees the pad, centres over
  * it and descends on the filtered pad position (PadTracker), and hands over to PX4's land
  * mode just above it. Parameters: config/landing.yaml.
  *
@@ -57,7 +59,7 @@ private:
 	void on_timer();
 	void transition_to(Phase next);
 	void step_waypoints();
-	void step_pad_search();
+	void step_patrol();
 	void step_pad_landing();
 
 	/// PID velocity setpoint towards wp, facing the direction of travel
@@ -68,6 +70,7 @@ private:
 
 	MissionConfig mission_;
 	PadLandingConfig landing_;
+	PatrolConfig patrol_;
 
 	std::unique_ptr<Px4Interface> px4_;
 	std::unique_ptr<PadTracker> pad_tracker_;
@@ -82,6 +85,9 @@ private:
 	int hold_ticks_{0};
 	int prestream_count_{0};
 	float yaw_sp_{NAN};
+
+	// Patrol
+	float patrol_yaw_{0.f};  ///< heading held while patrolling (camera looks down; turning only blurs)
 
 	// Pad landing
 	uint64_t pad_last_seen_us_{0};  ///< last tick with a valid pad estimate

@@ -56,6 +56,14 @@ void VelocitySetpointControl::load_parameters(PadTrackerConfig & tracker_cfg)
 	mission_.climb_rate = paramf("mission.climb_rate", mission_.climb_rate);
 	mission_.search_alt = paramf("mission.search_alt", mission_.search_alt);
 
+	// Patrol around the last waypoint
+	patrol_.radius = paramf("patrol.radius", patrol_.radius);
+	patrol_.speed = paramf("patrol.speed", patrol_.speed);
+	patrol_.clockwise = param("patrol.clockwise", patrol_.clockwise);
+	if (patrol_.radius < 0.f || patrol_.speed <= 0.f) {
+		throw std::invalid_argument("patrol.radius must be >= 0 and patrol.speed > 0");
+	}
+
 	// Landing controller
 	landing_.kp_xy = paramf("pad_landing.kp_xy", landing_.kp_xy);
 	landing_.v_xy_max = paramf("pad_landing.v_xy_max", landing_.v_xy_max);
@@ -128,8 +136,8 @@ void VelocitySetpointControl::on_timer()
 			step_waypoints();
 			break;
 
-		case Phase::PadSearch:
-			step_pad_search();
+		case Phase::Patrol:
+			step_patrol();
 			break;
 
 		case Phase::PadLanding:
@@ -164,6 +172,10 @@ void VelocitySetpointControl::transition_to(Phase next)
 		case Phase::Waypoints:
 			pid_.reset_integral_error();  // discard the integral built up while sitting on the ground
 			hold_ticks_ = 0;
+			break;
+
+		case Phase::Patrol:
+			patrol_yaw_ = px4_->state().yaw;
 			break;
 
 		case Phase::PadLanding:
@@ -202,18 +214,18 @@ void VelocitySetpointControl::step_waypoints()
 		pid_.reset_integral_error();  // prevent windup carrying over to the next leg
 		RCLCPP_INFO(get_logger(), "Waypoint reached -> going to %zu", wp_index_);
 	} else if (mission_.precision_land) {
-		RCLCPP_INFO(get_logger(), "Waypoints done, looking for the landing pad");
-		transition_to(Phase::PadSearch);
+		RCLCPP_INFO(get_logger(), "Waypoints done, patrolling a %.1f m circle around the last one "
+			"to find the landing pad", patrol_.radius);
+		transition_to(Phase::Patrol);
 	} else {
 		RCLCPP_INFO(get_logger(), "Mission complete, landing!");
 		transition_to(Phase::Landing);
 	}
 }
 
-void VelocitySetpointControl::step_pad_search()
+void VelocitySetpointControl::step_patrol()
 {
-	fly_to(mission_.waypoints.back());  // hover at the last waypoint
-
+	// Checked first: if the pad is already in view at the last waypoint, land straight away
 	if (const auto est = pad_tracker_->estimate(mission_.max_coast_s)) {
 		RCLCPP_INFO(get_logger(), "Pad found %.1f m ahead, %.1f m right, %.1f m below",
 			est->p_level.x(), est->p_level.y(), est->p_level.z());
@@ -223,7 +235,14 @@ void VelocitySetpointControl::step_pad_search()
 	if (seconds_since(phase_start_us_) > mission_.search_timeout_s) {
 		RCLCPP_WARN(get_logger(), "No pad seen for %.0f s, landing in place", mission_.search_timeout_s);
 		transition_to(Phase::Landing);
+		return;
 	}
+
+	const PatrolCommand cmd = compute_patrol(px4_->state().pos, mission_.waypoints.back(), patrol_yaw_, patrol_);
+	px4_->send_velocity_setpoint(cmd.v_ned, patrol_yaw_);
+	RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 2000,
+		"Patrolling: at %.0f deg on the circle, %.2f m off the radius, %.0f s searched",
+		cmd.angle * 180.0f / static_cast<float>(M_PI), cmd.radius_error, seconds_since(phase_start_us_));
 }
 
 void VelocitySetpointControl::step_pad_landing()

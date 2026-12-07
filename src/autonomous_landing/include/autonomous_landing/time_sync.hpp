@@ -5,10 +5,9 @@
 
 #include <Eigen/Geometry>
 
-#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
-#include <deque>
-#include <iterator>
 #include <optional>
 
 namespace autonomous_landing
@@ -32,62 +31,94 @@ inline Eigen::Vector3f interpolate(const Eigen::Vector3f & a, const Eigen::Vecto
  * @brief Short history of samples keyed by time [us], with interpolation at any time inside
  * the history (slerp for attitude, linear for position). The controller keys samples by
  * their ROS arrival time.
+ *
+ * Fixed-capacity ring buffer: no allocation after construction. Samples older than span_us
+ * are dropped; if more than N samples arrive within the span, the oldest is overwritten.
+ * Size N for at least span * rate (e.g. 2 s * 210 Hz attitude = 420 -> 512).
  */
-template <typename T>
+template <typename T, std::size_t N>
 class TimedBuffer
 {
+	static_assert(N >= 2, "TimedBuffer needs room for at least two samples to interpolate");
+
 public:
 	explicit TimedBuffer(uint64_t span_us = 2'000'000) : span_us_(span_us) {}
 
 	/// Add a sample. Out-of-order samples are dropped; a large backwards jump (PX4/sim restart) clears the buffer.
 	void add(uint64_t t_us, const T & value)
 	{
-		if (!buf_.empty()) {
-			if (t_us + 1'000'000 < buf_.back().t_us) {
-				buf_.clear();  // clock jumped back by > 1 s: PX4 or the sim restarted
-			} else if (t_us <= buf_.back().t_us) {
+		if (size_ > 0) {
+			if (t_us + 1'000'000 < newest().t_us) {
+				clear();  // clock jumped back by > 1 s: PX4 or the sim restarted
+			} else if (t_us <= newest().t_us) {
 				return;  // duplicate or out of order
 			}
 		}
-		buf_.push_back({t_us, detail::prepare(value)});
-		while (buf_.size() > 2 && buf_.back().t_us - buf_.front().t_us > span_us_) {
-			buf_.pop_front();
+		if (size_ == N) {
+			pop_oldest();  // full: overwrite the oldest
+		}
+		buf_[(head_ + size_) % N] = {t_us, detail::prepare(value)};
+		++size_;
+		while (size_ > 2 && newest().t_us - oldest().t_us > span_us_) {
+			pop_oldest();
 		}
 	}
 
 	/// Value at t_us, interpolated between the two samples around it; nullopt if t_us is outside the buffer.
 	std::optional<T> at(uint64_t t_us) const
 	{
-		if (buf_.empty() || t_us < buf_.front().t_us || t_us > buf_.back().t_us) {
+		if (size_ == 0 || t_us < oldest().t_us || t_us > newest().t_us) {
 			return std::nullopt;
 		}
-		// First sample with time >= t_us
-		const auto hi = std::lower_bound(buf_.begin(), buf_.end(), t_us,
-			[](const Sample & s, uint64_t t) { return s.t_us < t; });
-		if (hi->t_us == t_us || hi == buf_.begin()) {
-			return hi->value;
+		// Binary search over logical indices (0 = oldest) for the first sample with time >= t_us
+		std::size_t lo = 0, hi = size_ - 1;
+		while (lo < hi) {
+			const std::size_t mid = (lo + hi) / 2;
+			if (sample(mid).t_us < t_us) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
 		}
-		const auto lo = std::prev(hi);
-		const float a = static_cast<float>(t_us - lo->t_us) / static_cast<float>(hi->t_us - lo->t_us);
-		return detail::interpolate(lo->value, hi->value, a);
+		const Sample & after = sample(lo);
+		if (after.t_us == t_us || lo == 0) {
+			return after.value;
+		}
+		const Sample & before = sample(lo - 1);
+		const float a = static_cast<float>(t_us - before.t_us) / static_cast<float>(after.t_us - before.t_us);
+		return detail::interpolate(before.value, after.value, a);
 	}
 
-	bool empty() const { return buf_.empty(); }
-	uint64_t oldest_us() const { return buf_.empty() ? 0 : buf_.front().t_us; }
-	uint64_t newest_us() const { return buf_.empty() ? 0 : buf_.back().t_us; }
+	void clear() { head_ = 0; size_ = 0; }
+	bool empty() const { return size_ == 0; }
+	std::size_t size() const { return size_; }
+	static constexpr std::size_t capacity() { return N; }
+	uint64_t oldest_us() const { return size_ == 0 ? 0 : oldest().t_us; }
+	uint64_t newest_us() const { return size_ == 0 ? 0 : newest().t_us; }
 
 private:
 	struct Sample
 	{
-		uint64_t t_us;
-		T value;
+		uint64_t t_us{0};
+		T value{};
 	};
-	std::deque<Sample> buf_;
+
+	/// i-th sample counted from the oldest (i < size_)
+	const Sample & sample(std::size_t i) const { return buf_[(head_ + i) % N]; }
+	const Sample & oldest() const { return buf_[head_]; }
+	const Sample & newest() const { return sample(size_ - 1); }
+	void pop_oldest() { head_ = (head_ + 1) % N; --size_; }
+
+	std::array<Sample, N> buf_{};
+	std::size_t head_{0};  ///< index of the oldest sample
+	std::size_t size_{0};
 	uint64_t span_us_;
 };
 
-using AttitudeBuffer = TimedBuffer<Eigen::Quaternionf>;  ///< VehicleAttitude::q (body FRD -> NED)
-using PositionBuffer = TimedBuffer<Eigen::Vector3f>;     ///< local position NED [m]
+/// VehicleAttitude::q (body FRD -> NED); ~210 Hz in sim -> 2 s fits in 512
+using AttitudeBuffer = TimedBuffer<Eigen::Quaternionf, 512>;
+/// Local position NED [m]; ~105 Hz in sim, 512 leaves room for faster rates on hardware
+using PositionBuffer = TimedBuffer<Eigen::Vector3f, 512>;
 
 /// Tag detection rotated into the frames the controller needs.
 struct PadMeasurement

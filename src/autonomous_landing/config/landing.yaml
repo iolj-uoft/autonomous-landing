@@ -17,12 +17,18 @@ velocity_setpoint_control:
                   0.0, 0.0, -5.0]
       acceptance_radius: 0.3        # [m]
       precision_land: true          # false: plain NAV_LAND after the waypoints
-      search_timeout_s: 15.0        # no pad at the last waypoint -> land in place
+      search_timeout_s: 120.0       # no pad while patrolling this long -> land in place
       max_coast_s: 1.0              # keep flying on the filter prediction this long without detections
       lost_climb_s: 2.0             # pad lost this long -> climb to reacquire
       lost_abort_s: 15.0            # pad lost this long -> land in place
       climb_rate: 0.3               # [m/s]
       search_alt: 5.0               # max reacquire altitude [m]
+
+    # --- Patrol after the last waypoint (precision_land: true), until the pad is seen ---
+    patrol:
+      radius: 5.0                   # circle around the last waypoint, at its altitude [m]
+      speed: 3.0                    # [m/s]
+      clockwise: true               # seen from above
 
     # --- Landing controller (pad_landing_controller.hpp) ---
     pad_landing:
@@ -33,7 +39,7 @@ velocity_setpoint_control:
       descend_max: 0.8
       align_min: 0.10               # descend only if horizontal error < max(align_min, align_ratio * height) [m]
       align_ratio: 0.15
-      commit_height: 0.8            # hand over to PX4 land mode below this camera height [m] ...
+      commit_height: 0.6            # hand over to PX4 land mode below this camera height [m] ...
       commit_error: 0.10            # ... if the horizontal error is below this [m] ...
       commit_sigma: 0.05            # ... and the estimate's horizontal 1-sigma is below this [m]
 

@@ -74,3 +74,31 @@ TEST(PositionBuffer, InterpolatesLinearly)
 	EXPECT_NEAR((*p - Vector3f(0.5f, -1.0f, 0.25f)).norm(), 0.f, 1e-6f);
 	EXPECT_FALSE(b.at(3001));
 }
+
+TEST(TimedBuffer, OverwritesOldestWhenFullAndInterpolatesAcrossWrap)
+{
+	TimedBuffer<Vector3f, 4> b;  // tiny capacity to force wrap-around
+	for (uint64_t i = 0; i < 10; ++i) {
+		b.add(1000 * i, Vector3f(static_cast<float>(i), 0, 0));
+	}
+	EXPECT_EQ(b.size(), 4u);
+	EXPECT_EQ(b.oldest_us(), 6000u);
+	EXPECT_EQ(b.newest_us(), 9000u);
+	EXPECT_FALSE(b.at(5999));
+	for (uint64_t t = 6000; t <= 9000; t += 250) {  // every point between the four samples
+		const auto p = b.at(t);
+		ASSERT_TRUE(p);
+		EXPECT_NEAR(p->x(), t / 1000.0f, 1e-5f);
+	}
+}
+
+TEST(TimedBuffer, DropsSamplesOlderThanSpan)
+{
+	TimedBuffer<Vector3f, 64> b(5000);  // 5 ms span
+	for (uint64_t i = 0; i <= 20; ++i) {
+		b.add(1000 * i, Vector3f::Zero());
+	}
+	EXPECT_EQ(b.newest_us(), 20000u);
+	EXPECT_EQ(b.oldest_us(), 15000u);
+	EXPECT_EQ(b.size(), 6u);
+}

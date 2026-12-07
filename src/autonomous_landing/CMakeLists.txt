@@ -22,7 +22,8 @@ add_library(landing_core
   src/velocity_pid.cpp
   src/time_sync.cpp
   src/pad_kalman_filter.cpp
-  src/pad_landing_controller.cpp)
+  src/pad_landing_controller.cpp
+  src/patrol.cpp)
 target_include_directories(landing_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -70,7 +71,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_landing_core
     test/test_time_sync.cpp
     test/test_pad_kalman_filter.cpp
-    test/test_pad_landing_controller.cpp)
+    test/test_pad_landing_controller.cpp
+    test/test_patrol.cpp)
   target_link_libraries(test_landing_core landing_core)
 
   find_package(ament_lint_auto REQUIRED)

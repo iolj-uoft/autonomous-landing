@@ -103,7 +103,7 @@ def main():
 
     # --- Estimate vs raw ---
     if len(est) < 5:
-        print(f'\nOnly {len(est)} filtered estimates: they are published only in PadSearch/PadLanding.')
+        print(f'\nOnly {len(est)} filtered estimates: they are published only in Patrol/PadLanding.')
     else:
         te, pe = est[:, 0] - t0, est[:, 1:]
         print(f'\nFiltered estimates (pad_estimate): {len(est)} over {te[-1] - te[0]:.1f} s')
