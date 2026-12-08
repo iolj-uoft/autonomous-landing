@@ -11,6 +11,7 @@
 #include <Eigen/Core>
 
 #include <cstdint>
+#include <optional>
 
 #include "autonomous_landing/time_sync.hpp"
 
@@ -49,9 +50,21 @@ public:
 	/// Local position NED without estimator reset jumps (for displacements only, not absolute positions)
 	const PositionBuffer & position_history() const { return position_buf_; }
 
-	/// Must be streamed (>2 Hz) while in Offboard
-	void send_offboard_heartbeat();
+	/**
+	 * @brief Drone velocity (NED) from the position history over the last window_us, i.e. on the
+	 * ROS clock like the pad filter. PX4's own velocity is per sim-second, and Isaac Sim runs
+	 * slower than real time. nullopt until the history covers the window.
+	 */
+	std::optional<Eigen::Vector3f> velocity_from_position(uint64_t window_us = 50'000) const;
+
+	/// Each setpoint also sends the offboard heartbeat with the matching control mode; one of
+	/// them must be streamed (>2 Hz) while in Offboard.
+	/// Velocity setpoints are scaled down to at most max_speed (see set_max_speed)
 	void send_velocity_setpoint(const Eigen::Vector3f & v_ned, float yaw);
+	/// Upper bound on the magnitude of every velocity setpoint [m/s]
+	void set_max_speed(float v) { max_speed_ = v; }
+	/// Acceleration setpoint (NED, without gravity: PX4 adds the hover thrust)
+	void send_acceleration_setpoint(const Eigen::Vector3f & a_ned, float yaw);
 
 	void set_offboard_mode();
 	void arm();
@@ -59,6 +72,7 @@ public:
 	void land();
 
 private:
+	void send_offboard_heartbeat(bool velocity, bool acceleration);
 	void send_command(uint16_t command, float param1 = 0.0f, float param2 = 0.0f);
 	uint64_t now_us() const;
 
@@ -66,6 +80,7 @@ private:
 	VehicleState state_;
 	AttitudeBuffer attitude_buf_;
 	PositionBuffer position_buf_;
+	float max_speed_{6.0f};
 	Eigen::Vector3f reset_offset_{Eigen::Vector3f::Zero()};  ///< sum of PX4 position reset deltas
 	int xy_reset_counter_{-1};
 	int z_reset_counter_{-1};

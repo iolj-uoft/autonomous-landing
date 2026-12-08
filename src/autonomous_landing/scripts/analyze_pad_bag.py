@@ -3,7 +3,10 @@
 
 Record (while flying a landing):
   ros2 bag record /tf /fmu/out/vehicle_attitude /fmu/out/vehicle_local_position \\
-      /velocity_setpoint_control/pad_ned_rel /velocity_setpoint_control/pad_estimate
+      /velocity_setpoint_control/pad_ned_rel /velocity_setpoint_control/pad_estimate \\
+      /velocity_setpoint_control/deck_tilt /velocity_setpoint_control/deck_level \\
+      /velocity_setpoint_control/robust_reference /velocity_setpoint_control/accel_setpoint \\
+      /velocity_setpoint_control/u_hat
 
 Then:
   ros2 run autonomous_landing analyze_pad_bag.py <bag_dir> [--out plot.png]

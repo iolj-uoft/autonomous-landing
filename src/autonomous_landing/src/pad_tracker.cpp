@@ -18,7 +18,8 @@ Eigen::Vector3f ned_to_level(const Eigen::Vector3f & v, float yaw)
 }  // namespace
 
 PadTracker::PadTracker(rclcpp::Node & node, const Px4Interface & px4, const PadTrackerConfig & cfg)
-: node_(node), px4_(px4), cfg_(cfg), kf_(cfg.kf)
+: node_(node), px4_(px4), cfg_(cfg), kf_(cfg.kf), tilt_(cfg.tilt_kf),
+  deck_level_(cfg.deck_mean_tau_s, cfg.deck_peak_tau_s)
 {
 	tf_sub_ = node_.create_subscription<tf2_msgs::msg::TFMessage>(
 		"/tf", rclcpp::QoS(100),
@@ -28,6 +29,8 @@ PadTracker::PadTracker(rclcpp::Node & node, const Px4Interface & px4, const PadT
 	raw_ned_rel_pub_ = node_.create_publisher<geometry_msgs::msg::PointStamped>("~/pad_ned_rel", 10);
 	est_ned_rel_pub_ = node_.create_publisher<geometry_msgs::msg::PointStamped>("~/pad_estimate", 10);
 	est_level_pub_ = node_.create_publisher<geometry_msgs::msg::PointStamped>("~/pad_estimate_level", 10);
+	deck_tilt_pub_ = node_.create_publisher<geometry_msgs::msg::PointStamped>("~/deck_tilt", 10);
+	deck_level_pub_ = node_.create_publisher<geometry_msgs::msg::PointStamped>("~/deck_level", 10);
 }
 
 uint64_t PadTracker::now_us() const
@@ -111,6 +114,10 @@ void PadTracker::on_tf(const tf2_msgs::msg::TFMessage & msg)
 			case R::Accepted:
 				break;
 		}
+		if (result != R::Rejected) {
+			// Deck tilt at the exposure time; the tilt filter has its own outlier gate (PnP flips)
+			tilt_.update(static_cast<uint64_t>(t_exp), m.deck_tilt.cast<double>());
+		}
 
 		RCLCPP_DEBUG_THROTTLE(node_.get_logger(), *node_.get_clock(), 1000,
 			"pad raw level=(%.2f, %.2f, %.2f) m, pad tilt=%.1f deg",
@@ -135,9 +142,24 @@ std::optional<PadEstimate> PadTracker::estimate(float max_coast_s)
 	e.sigma_xy = static_cast<float>(kf_.sigma_xy());
 	e.since_update_s = static_cast<float>(kf_.since_update_s(t));
 
+	e.deck_z_ned = px4_.state().pos.z() + e.p_rel_ned.z();
+	e.deck_vz_ned = e.v_pad_ned.z();
+	deck_level_.update(t, e.deck_z_ned);
+	e.deck_mean_z = deck_level_.mean_z();
+	e.deck_peak_rise = deck_level_.peak_rise();
+	tilt_.predict(t);
+	e.tilt_valid = tilt_.initialized() && tilt_.since_update_s(t) < max_coast_s;
+	e.deck_tilt = tilt_.angle().cast<float>();
+	e.deck_tilt_rate = tilt_.rate().cast<float>();
+
 	const auto stamp = node_.now();
 	publish_point(*est_ned_rel_pub_, stamp, "ned_rel", e.p_rel_ned);
 	publish_point(*est_level_pub_, stamp, "level_body", e.p_level);
+	constexpr float kDeg = 180.0f / static_cast<float>(M_PI);
+	publish_point(*deck_tilt_pub_, stamp, "deck_tilt_deg",
+		Eigen::Vector3f(e.deck_tilt.x() * kDeg, e.deck_tilt.y() * kDeg, e.deck_tilt.norm() * kDeg));
+	publish_point(*deck_level_pub_, stamp, "deck_level",
+		Eigen::Vector3f(e.deck_z_ned, e.deck_mean_z, e.deck_vz_ned));
 	return e;
 }
 

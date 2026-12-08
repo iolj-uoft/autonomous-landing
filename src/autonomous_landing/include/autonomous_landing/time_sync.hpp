@@ -127,6 +127,10 @@ struct PadMeasurement
 	Eigen::Vector3f p_level;    ///< pad position in the level (yaw-only) frame: x fwd, y right, z down [m]
 	Eigen::Vector3f p_ned_rel;  ///< pad position relative to the drone, in NED [m]
 	float pad_tilt_rad;         ///< angle between the pad normal and vertical (0 for a level pad)
+	Eigen::Vector3f normal_ned; ///< unit normal of the pad face (out of the tag), NED; (0, 0, -1) when level
+	/// Deck tilt as rotations about the NED axes [rad]: x = roll about north, y = pitch about east.
+	/// From the normal: roll = atan2(n_y, -n_z), pitch = atan2(-n_x, -n_z).
+	Eigen::Vector2f deck_tilt;
 };
 
 /// Fixed camera mount: optical (x right, y down, z out of lens) -> body FRD.

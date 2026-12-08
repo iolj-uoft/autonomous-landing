@@ -2,6 +2,9 @@
 # camera_delay_us and precision_land can also be overridden with launch arguments.
 velocity_setpoint_control:
   ros__parameters:
+    max_speed: 6.0                  # cap on every velocity setpoint sent to PX4 [m/s]
+    control_rate_hz: 50.0           # control loop [Hz]; the moving-platform controller needs >= ~30
+
     # --- Detection input ---
     camera_frame: camera
     tag_frame: landing_pad
@@ -9,15 +12,13 @@ velocity_setpoint_control:
 
     # --- Mission ---
     mission:
-      # Flat list of NED waypoints [m]: x1, y1, z1, x2, y2, z2, ...
-      waypoints: [0.0, 0.0, -5.0,
-                  5.0, 0.0, -5.0,
-                  5.0, 5.0, -5.0,
-                  0.0, 5.0, -5.0,
-                  0.0, 0.0, -5.0]
+      # Flat list of NED waypoints [m]: x1, y1, z1, x2, y2, z2, ... (at least one: the last is
+      # the patrol centre). For now only take off to 5 m above the origin.
+      # The 5 m square: 0,0,-5  5,0,-5  5,5,-5  0,5,-5  0,0,-5
+      waypoints: [0.0, 0.0, -5.0]
       acceptance_radius: 0.3        # [m]
       precision_land: true          # false: plain NAV_LAND after the waypoints
-      search_timeout_s: 120.0       # no pad while patrolling this long -> land in place
+      search_timeout_s: 120.0       # no pad within this long after the patrol laps -> land in place
       max_coast_s: 1.0              # keep flying on the filter prediction this long without detections
       lost_climb_s: 2.0             # pad lost this long -> climb to reacquire
       lost_abort_s: 15.0            # pad lost this long -> land in place
@@ -26,11 +27,50 @@ velocity_setpoint_control:
 
     # --- Patrol after the last waypoint (precision_land: true), until the pad is seen ---
     patrol:
+      laps: 0.0                     # laps to fly before landing on the pad (0: land as soon as it is seen)
       radius: 5.0                   # circle around the last waypoint, at its altitude [m]
       speed: 3.0                    # [m/s]
       clockwise: true               # seen from above
 
-    # --- Landing controller (pad_landing_controller.hpp) ---
+    # --- Moving-platform landing (Xia et al. 2022; landing_reference / robust_controller / deck_motion) ---
+    # PadApproach (quartic to hold_height) -> PadHold (track the pad, wait for the landing window)
+    # -> PadDescend (blend down to handover_height above the deck, following its heave) -> PX4 land mode.
+    # enabled: false uses the static-pad controller (pad_landing.*) instead.
+    # For a moving deck also raise pad_kf.sigma_pad_acc (e.g. 0.5) so the filter follows the heave.
+    robust_landing:
+      enabled: true
+      hold_height: 2.0              # h above the deck's mean level [m]; must exceed heave_bound (eq. 7)
+      approach_time: 5.0            # t_a [s]
+      descent_time: 4.0             # t_l: blend from hold_height down to handover_height [s]
+      blend_order: 2                # n in l(t)
+      heave_bound: 0.3              # largest deck rise above its mean [m]; warned about if exceeded
+      min_hold_s: 1.0               # hold at least this long before descending [s]
+      handover_height: 0.5          # descent ends here above the deck (tag lost below ~0.4 m) -> PX4 land mode [m]
+      abort_error: 0.4              # horizontal error while descending -> back to approach [m]
+      velocity_from_position: true  # true in Isaac Sim (runs slower than real time); false on hardware
+      window:                       # Condition 1 (eqs. 9-10) + alignment
+        tilt_min: 0.0               # b1 [rad]
+        tilt_max: 0.21              # b2 [rad] (12 deg, the paper's pi/15)
+        tilt_settled: 0.035         # below 2 deg the deck counts as level, whichever way it rotates [rad]
+        max_rise_rate: 0.05         # deck may rise at most this fast [m/s]; < 0 = must be falling (paper)
+        align_error: 0.15           # [m]
+        align_sigma: 0.08           # [m]
+      controller:                   # a_sp = -G2 (tanh(v_err + G1 p_err) + tanh(v_err)) - sat(u_hat)
+        gamma1: [1.0, 1.0, 1.0]     # [1/s]
+        gamma2: [1.5, 1.5, 2.0]     # [m/s^2]; gamma2.z < (g - u_bar) / 2 = 3.9 so thrust points up
+        epsilon: 2.0                # dynamics estimator bandwidth [1/s] (time constant 0.5 s)
+        u_bar: 2.0                  # estimated-disturbance bound [m/s^2]
+        max_pos_error_xy: 1.0       # clip -> approach speed <= gamma1 * this [m]
+        max_pos_error_z: 1.0        # [m]
+
+    # --- Deck motion from the tag (tilt filter, mean level) ---
+    deck:
+      tilt_sigma_meas: 0.03         # tilt noise per detection [rad]
+      tilt_sigma_acc: 0.5           # deck angular acceleration noise [rad/s^2]
+      mean_tau_s: 5.0               # mean deck level low-pass [s]
+      peak_tau_s: 20.0              # decay of the observed peak rise [s]
+
+    # --- Static-pad landing controller (pad_landing_controller.hpp; robust_landing.enabled: false) ---
     pad_landing:
       kp_xy: 0.8                    # [1/s]
       v_xy_max: 1.0                 # [m/s]

@@ -31,6 +31,9 @@ PadMeasurement derotate(const Eigen::Vector3f & p_cam, const Eigen::Quaternionf 
 	// The tag's z axis points out of the pad face (up for a level pad, i.e. -z in NED)
 	const Eigen::Vector3f n_ned = R_ned_body * R_body_cam() * (q_cam_tag * Eigen::Vector3f::UnitZ());
 	m.pad_tilt_rad = std::acos(std::clamp(-n_ned.z(), -1.0f, 1.0f));
+	m.normal_ned = n_ned.normalized();
+	m.deck_tilt = Eigen::Vector2f(std::atan2(m.normal_ned.y(), -m.normal_ned.z()),
+				      std::atan2(-m.normal_ned.x(), -m.normal_ned.z()));
 	return m;
 }
 

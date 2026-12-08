@@ -56,21 +56,60 @@ uint64_t Px4Interface::now_us() const
 	return node_.now().nanoseconds() / 1000;
 }
 
-void Px4Interface::send_offboard_heartbeat()
+std::optional<Eigen::Vector3f> Px4Interface::velocity_from_position(uint64_t window_us) const
+{
+	if (position_buf_.size() < 2 || window_us == 0) {
+		return std::nullopt;
+	}
+	const uint64_t t1 = position_buf_.newest_us();
+	if (t1 < position_buf_.oldest_us() + window_us) {
+		return std::nullopt;
+	}
+	const auto p1 = position_buf_.at(t1);
+	const auto p0 = position_buf_.at(t1 - window_us);
+	if (!p1 || !p0) {
+		return std::nullopt;
+	}
+	return Eigen::Vector3f((*p1 - *p0) / (static_cast<float>(window_us) * 1e-6f));
+}
+
+void Px4Interface::send_offboard_heartbeat(bool velocity, bool acceleration)
 {
 	OffboardControlMode msg{};
-	msg.velocity = true;
+	msg.velocity = velocity;
+	msg.acceleration = acceleration;
 	msg.timestamp = now_us();
 	offboard_mode_pub_->publish(msg);
 }
 
 void Px4Interface::send_velocity_setpoint(const Eigen::Vector3f & v_ned, float yaw)
 {
+	send_offboard_heartbeat(true, false);
+	Eigen::Vector3f v = v_ned;
+	const float speed = v.norm();
+	if (speed > max_speed_) {
+		v *= max_speed_ / speed;
+	}
 	const float nan = std::numeric_limits<float>::quiet_NaN();
 	TrajectorySetpoint msg{};
 	msg.position = {nan, nan, nan};
-	msg.velocity = {v_ned.x(), v_ned.y(), v_ned.z()};
+	msg.velocity = {v.x(), v.y(), v.z()};
 	msg.yaw = yaw;
+	msg.timestamp = now_us();
+	setpoint_pub_->publish(msg);
+}
+
+void Px4Interface::send_acceleration_setpoint(const Eigen::Vector3f & a_ned, float yaw)
+{
+	send_offboard_heartbeat(false, true);
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	TrajectorySetpoint msg{};
+	msg.position = {nan, nan, nan};
+	msg.velocity = {nan, nan, nan};
+	msg.acceleration = {a_ned.x(), a_ned.y(), a_ned.z()};
+	msg.jerk = {nan, nan, nan};
+	msg.yaw = yaw;
+	msg.yawspeed = nan;
 	msg.timestamp = now_us();
 	setpoint_pub_->publish(msg);
 }
